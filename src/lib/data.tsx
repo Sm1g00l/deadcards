@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { DAILY_CLAIM_PATH, DAILY_PATH, DAILY_REWARDS_PATH, type DailyClaim, type DailyReward, type DailyStatus } from "./daily";
 import { BootScreen } from "../components/BootScreen";
-import type { AppData, BackfillCandidate, BackfillResult, EdlImportApply, EdlImportPreview, EdlImportResult, EdlMatch, EdlTeam, EdlTeamSeries, HeroArt, MatchLookup, PlayerMatch } from "./types";
+import type { AppData, BackfillCandidate, BackfillResult, EdlImportApply, EdlImportPreview, EdlImportResult, EdlMatch, EdlTeam, EdlTeamSeries, HeroArt, MatchLookup, PlayerMatch, SyncStatus } from "./types";
 import type { InventoryPack, PackKind, PackType } from "./packs";
 import { DEFAULT_TIER_CONFIG } from "./cards";
 import { strings, useT } from "./i18n";
@@ -83,6 +83,8 @@ export const api = {
   playerMatches: async (id: string, source: "edl" | "pub") =>
     (await call(`/api/players/${encodeURIComponent(id)}/matches?source=${source}`, {})) as unknown as PlayerMatch[],
   syncMatches: async (id: string) => (await call(`/api/players/${encodeURIComponent(id)}/sync`, { method: "POST" })) as unknown as { added: number },
+  syncStatus: async () => (await call("/api/sync/status", {})) as unknown as SyncStatus,
+  syncRun: async () => (await call("/api/sync/run", { method: "POST" })) as unknown as { status: SyncStatus; done: boolean },
   upload: async (folder: "players" | "teams" | "heroes" | "home" | "packs" | "events", file: File) =>
     (await call(`/api/upload/${folder}`, { method: "POST", headers: { "content-type": file.type }, body: file })).url!,
 };
