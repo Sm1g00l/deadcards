@@ -6,7 +6,7 @@ import { asPlayedHero, playedStats } from "../lib/cardKinds";
 import { UniversalCollection } from "../components/UniversalCollection";
 import { FRAME_PRESETS, RARITY_TIERS, getCardTier, type Tier } from "../lib/rarity";
 import { RARITY_KEYS, rarityKeyOf, type RarityKey } from "../lib/rarityBands";
-import { HOME_FEATURED_MAX, SCHEDULE_LABEL_MAX, TOURNAMENT_DESC_MAX, TOURNAMENT_NAME_MAX, type ScheduleEntry, type Tournament, type BackfillCandidate, type BackfillResult, type BgSettings, type EdlMatch, type MatchLookup, type MatchLookupPlayer, type Player, type Stats, type Team, type TierBand } from "../lib/types";
+import { HOME_FEATURED_MAX, SCHEDULE_LABEL_MAX, TOURNAMENT_DESC_MAX, TOURNAMENT_NAME_MAX, type ScheduleEntry, type Tournament, type BackfillCandidate, type BackfillResult, type BgSettings, type EdlImportResult, type EdlMatch, type EdlTeam, type MatchLookup, type MatchLookupPlayer, type Player, type Stats, type Team, type TierBand } from "../lib/types";
 import { Card } from "../components/Card";
 import { TeamLogo } from "../components/TeamLogo";
 import { TournamentLogo } from "../components/TournamentLogo";
@@ -23,6 +23,7 @@ import { downloadBlob } from "../lib/cardImage";
 import { PACK_SOUNDS, hasPackFile, previewPackSound, renderPackSoundWav, type PackSoundId, type SoundHandle } from "../lib/packSounds";
 import { DEFAULT_PACK_ODDS, DEFAULT_RARITY_ODDS, PACK_KINDS, PACK_NAME_MAX, cardChances, chanceSummary, drawCard, packKind, packPool, type PackKind, type PackType, type RarityOf } from "../lib/packs";
 import { AUTOFOCUS, StepModal } from "../components/StepModal";
+import { EdlImportModal, EdlTeamBlock } from "../components/EdlTeam";
 
 const SECTIONS = [
   { id: "card", label: "Carta" },
@@ -942,14 +943,46 @@ function TeamsForm() {
   const save = () => {
     if (!d || !d.name.trim() || !d.tag.trim()) return;
     const id = d.id || newId("t");
-    run(async () => { await api.save("teams", id, { ...d, id, name: d.name.trim(), tag: d.tag.trim().toUpperCase().slice(0, 6) }); setD(null); }, `Time "${d.name}" salvo!`);
+    const t = { ...d, id, name: d.name.trim(), tag: d.tag.trim().toUpperCase().slice(0, 6) };
+    const pull = !d.id && !!d.edlSlug;
+    // edlSlug null desliga; ausente manteria o vínculo antigo.
+    run(async () => {
+      await api.save("teams", id, { ...t, edlSlug: d.edlSlug ?? null });
+      // Time novo ligado ao EDL abre a importação já com o time criado; os demais seguem abertos para editar.
+      setD(d.id || pull ? t : null);
+      if (pull) setImporting(t);
+    }, `Time "${t.name}" salvo!`);
   };
+  const [importing, setImporting] = useState<Team | null>(null);
+  // Anti-duplicação: o servidor recusa slug repetido (409); nome/tag iguais só pedem confirmação.
+  const [okKey, setOkKey] = useState("");
+  const squash = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+  const dups = !d ? [] : teams.filter((t) => t.id !== d.id).flatMap((t) => {
+    const slug = !!d.edlSlug && t.edlSlug === d.edlSlug;
+    const why = [slug && "já está ligado a este time do EDL", !!squash(d.name) && squash(t.name) === squash(d.name) && "mesmo nome", !!squash(d.tag) && squash(t.tag) === squash(d.tag) && "mesma tag"].filter(Boolean);
+    return why.length ? [{ t, slug, why: why.join(" · ") }] : [];
+  });
+  const dupKey = dups.map((x) => x.t.id).join();
+  const blocked = dups.some((x) => x.slug);
+  const needsOk = !blocked && dups.length > 0 && okKey !== dupKey;
+  // Depois de importar, o formulário aberto recebe os campos aplicados sem perder o resto da edição.
+  const [applied, setApplied] = useState<EdlImportResult["applied"]["fields"]>([]);
+  const imported = (r: EdlImportResult) => setApplied(r.applied.fields);
+  useEffect(() => {
+    if (!applied.length) return;
+    const fresh = teams.find((t) => t.id === d?.id);
+    if (fresh) setD((t) => t && { ...t, ...Object.fromEntries(applied.map((f) => (f === "logo" ? ["logo", fresh.logo] : [f, fresh[f]]))) });
+    setApplied([]);
+  }, [applied, teams]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Time novo: escolher no EDL preenche nome, tag e região (a logo vem na importação, que grava no R2).
+  const onSlug = (edlSlug?: string, t?: EdlTeam) => set({ edlSlug, ...(t && !d?.id && { name: t.name.slice(0, 40), tag: (t.tag ?? d?.tag ?? "").slice(0, 6), region: t.region && REGIONS.includes(t.region) ? t.region : d?.region }) });
+  const edlBlock = d && <EdlTeamBlock team={d} savedSlug={teams.find((t) => t.id === d.id)?.edlSlug} onSlug={onSlug} onImported={imported} />;
   const remove = (t: Team) => {
     run(() => api.remove("teams", t.id), "Time excluído.");
   };
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-2">
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-2">
       <div className="space-y-2">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-lg font-black tracking-[0.12em] text-white uppercase">Times ({teams.length})</h2>
@@ -957,7 +990,7 @@ function TeamsForm() {
         </div>
         {teams.map((t) => (
           <motion.div layout key={t.id} className="flex items-center gap-3 rounded-xl border border-zinc-200/10 bg-zinc-950/50 p-2.5">
-            <div className="size-10 shrink-0"><TeamLogo team={t} /></div>
+            <div className="team-logo-frame size-10"><TeamLogo team={t} /></div>
             <div className="min-w-0 flex-1">
               <p className="truncate font-bold text-zinc-100">{t.name} <span className="text-zinc-400">({t.tag})</span></p>
               <p className="text-xs text-zinc-400">{t.region} · {players.filter((p) => p.teamId === t.id).length} cartas</p>
@@ -972,6 +1005,7 @@ function TeamsForm() {
         {d && (
           <motion.div key={d.id || "new"} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="space-y-4 border-t border-zinc-200/15 pt-6 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
             <h3 className="text-lg font-black tracking-[0.12em] text-white uppercase">{d.id ? `Editar ${d.name}` : "Novo time"}</h3>
+            {!d.id && edlBlock}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Nome"><input className={input} value={d.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} /></Field>
               <Field label="Tag"><input className={input} value={d.tag} maxLength={6} onChange={(e) => set({ tag: e.target.value })} /></Field>
@@ -981,20 +1015,44 @@ function TeamsForm() {
                 </select>
               </Field>
               <div className="flex items-end gap-3">
-                {d.logo && <div className="size-12"><TeamLogo team={d} /></div>}
+                {d.logo && <div className="team-logo-frame size-12"><TeamLogo team={d} /></div>}
                 <ImagePick folder="teams" label="Logo" onUrl={(logo) => set({ logo })} />
                 {d.logo && <button type="button" className={ghost} onClick={() => set({ logo: undefined })}>Remover</button>}
               </div>
             </div>
+            {d.id && edlBlock}
             <BgFields bg={d.bg} onChange={(bg) => set({ bg })} folder="teams" title="Fundo do time" />
+            <AnimatePresence initial={false}>
+              {dups.length > 0 && (
+                <motion.div key={dupKey} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} role="alert" className="space-y-3 rounded-2xl border border-amber-200/25 bg-amber-200/5 p-4">
+                  <p className="text-sm font-bold text-amber-100">{blocked ? "Este time do EDL já está cadastrado." : "Já existe um time parecido."}</p>
+                  <ul className="space-y-2">
+                    {dups.map(({ t, why }) => (
+                      <li key={t.id} className="flex flex-wrap items-center gap-3">
+                        <div className="team-logo-frame size-10"><TeamLogo team={t} /></div>
+                        <p className="min-w-40 flex-1 text-sm text-amber-100/90"><strong className="text-zinc-100">{t.name}</strong> ({t.tag}): {why}.</p>
+                        <button type="button" className={`${ghost} min-h-11`} onClick={() => setD(structuredClone(t))}>Editar {t.name}</button>
+                      </li>
+                    ))}
+                  </ul>
+                  {blocked ? <p className="text-xs text-amber-100/80">Salvar está desabilitado: edite o time existente em vez de criar outro.</p> : (
+                    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-zinc-100 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-zinc-100">
+                      <input type="checkbox" className="size-5 shrink-0 cursor-pointer accent-dl-text" checked={okKey === dupKey} onChange={(e) => setOkKey(e.target.checked ? dupKey : "")} />
+                      {d.id ? "Salvar mesmo assim" : "Criar mesmo assim"}
+                    </label>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
             <div className="flex flex-wrap items-center gap-3">
-              <button type="button" className={primary} disabled={busy || !d.name.trim() || !d.tag.trim()} onClick={save}>{busy ? "Salvando…" : "Salvar time"}</button>
+              <button type="button" className={primary} disabled={busy || !d.name.trim() || !d.tag.trim() || blocked || needsOk} onClick={save}>{busy ? "Salvando…" : "Salvar time"}</button>
               <button type="button" className={ghost} onClick={() => setD(null)}>Cancelar</button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
       <div className="lg:col-span-2"><Toast msg={msg} /></div>
+      {importing && <EdlImportModal team={importing} onClose={() => setImporting(null)} onApplied={imported} />}
     </div>
   );
 }
@@ -1092,7 +1150,7 @@ function LookForm() {
   const setMax = (i: number, max: number) => setTiers((t) => t.map((x, j) => (j === i ? { ...x, max } : j === i - 1 ? { ...x, min: max + 1 } : x)));
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-2">
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-2">
       <div className="space-y-5">
         <h2 className="text-lg font-black tracking-[0.12em] text-white uppercase">Capa</h2>
         <div className="space-y-3 border-l border-zinc-200/15 pl-4">
